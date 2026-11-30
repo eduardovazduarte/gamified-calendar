@@ -26,6 +26,8 @@ const emptyForm = {
   calendar_id: '',
   type: 'event',
   all_day: false,
+  category_id: '',
+  is_optional: false,
 };
 
 // A BD devolve "2026-11-03 18:00:00" (sem fuso) -> "2026-11-03T18:00:00"
@@ -103,8 +105,12 @@ export default function CalendarPage() {
   const [showForm, setShowForm] = useState(false);
   const [occurrence, setOccurrence] = useState('');
   const [askDeleteScope, setAskDeleteScope] = useState(false);
+  const [categories, setCategories] = useState([]);
+  const [hiddenCats, setHiddenCats] = useState([]); // ids escondidos; 0 = "Sem categoria"
 
-    const [stats, setStats] = useState({
+  const [stats, setStats] = useState({
+    hp: 100,
+    max_hp: 100,
     xp: 0,
     level: 1,
     xp_per_level: 100,
@@ -144,12 +150,19 @@ export default function CalendarPage() {
     api.get('/stats').then((res) => setStats(res.data));
   }, []);
 
+  const loadCategories = useCallback(() => {
+    api.get('/categories').then((res) => setCategories(res.data));
+  }, []);
+
   const isTask = (eventId) =>
     events.some((e) => String(e.id) === String(eventId) && e.type === 'task');
 
-  const calendarColorOf = (eventId) => {
+  const isOptional = (eventId) =>
+    isTask(eventId) && events.some((e) => String(e.id) === String(eventId) && e.is_optional);
+
+  const categoryIconOf = (eventId) => {
     const ev = events.find((e) => String(e.id) === String(eventId));
-    return calendars.find((c) => c.id === ev?.calendar_id)?.color;
+    return categories.find((c) => c.id === ev?.category_id)?.icon;
   };
 
   const isDone = (eventId, date) =>
@@ -163,7 +176,8 @@ export default function CalendarPage() {
     loadEvents();
     loadCompletions();
     loadStats();
-  }, [loadCalendars, loadEvents, loadCompletions, loadStats]);
+    loadCategories();
+  }, [loadCalendars, loadEvents, loadCompletions, loadStats, loadCategories]);
 
   const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
 
@@ -196,6 +210,48 @@ export default function CalendarPage() {
       c.id === id ? !hidden.includes(c.id) : hidden.includes(c.id)
     );
     setHidden(onlyThis ? [] : calendars.filter((c) => c.id !== id).map((c) => c.id));
+  };
+
+    const toggleCategory = (id) =>
+    setHiddenCats((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]));
+
+  // ids de todas as categorias, mais o 0 de "Sem categoria"
+  const allCategoryIds = () => [...categories.map((c) => c.id), 0];
+
+  const isCategorySolo = (id) =>
+    allCategoryIds().length > 1 &&
+    !hiddenCats.includes(id) &&
+    allCategoryIds().every((x) => x === id || hiddenCats.includes(x));
+
+  const soloCategory = (id) =>
+    setHiddenCats(isCategorySolo(id) ? [] : allCategoryIds().filter((x) => x !== id));
+
+  const createCategory = () => {
+    const name = window.prompt('Nome da nova categoria:');
+    if (!name || !name.trim()) return;
+    const icon = window.prompt('Ícone (um emoji):', '⭐');
+    api
+      .post('/categories', { name: name.trim(), icon: (icon || '').trim() || '⭐' })
+      .then(loadCategories);
+  };
+
+  const editCategory = (c) => {
+    const name = window.prompt('Nome da categoria:', c.name);
+    if (name === null) return;
+    const icon = window.prompt('Ícone (um emoji):', c.icon);
+    if (icon === null) return;
+    api
+      .put(`/categories/${c.id}`, { name: name.trim(), icon: icon.trim() })
+      .then(loadCategories);
+  };
+
+  const deleteCategory = (c) => {
+    if (!window.confirm(`Apagar a categoria "${c.name}"? Os eventos e tarefas dela ficam sem categoria.`)) return;
+    api.delete(`/categories/${c.id}`).then(() => {
+      setHiddenCats((h) => h.filter((id) => id !== c.id));
+      loadCategories();
+      loadEvents();
+    });
   };
 
   const toggleDone = (eventId, occ) => {
@@ -303,6 +359,8 @@ export default function CalendarPage() {
       calendar_id: event.calendar_id,
       type: event.type || 'event',
       all_day: !!event.all_day,
+      category_id: event.category_id || '',
+      is_optional: !!event.is_optional,
       description: event.description || '',
       start_time: toInputFormat(event.start_time),
       end_time: toInputFormat(event.end_time),
@@ -329,6 +387,8 @@ export default function CalendarPage() {
       calendar_id: Number(form.calendar_id),
       type: form.type,
       all_day: form.all_day,
+      category_id: form.category_id === '' ? null : Number(form.category_id),
+      is_optional: form.type === 'task' && form.is_optional,
       title: form.title,
       description: form.description,
       start_time: form.start_time,
@@ -368,7 +428,7 @@ export default function CalendarPage() {
     const colors = Object.fromEntries(calendars.map((c) => [c.id, c.color]));
 
     return events
-      .filter((e) => !hidden.includes(e.calendar_id))
+      .filter((e) => !hidden.includes(e.calendar_id) && !hiddenCats.includes(e.category_id ?? 0))
       .map((e) => {
         const start = toIso(e.start_time);
         const end = toIso(e.end_time);
@@ -392,7 +452,7 @@ export default function CalendarPage() {
           color,
         };
       });
-  }, [events, calendars, hidden]);
+  }, [events, calendars, hidden, hiddenCats]);
 
   return (
     <div className="page">
@@ -401,6 +461,15 @@ export default function CalendarPage() {
 
         <div className="level-card">
           <div className="level-title">Nível {stats.level}</div>
+
+          <div className="hp-label">❤️ Vida · {stats.hp} / {stats.max_hp}</div>
+          <div className="hp-bar">
+            <div
+              className="hp-fill"
+              style={{ width: `${Math.max(0, Math.min(100, (stats.hp / stats.max_hp) * 100))}%` }}
+            />
+          </div>
+          
           <div className="xp-bar">
             <div
               className="xp-fill"
@@ -423,7 +492,7 @@ export default function CalendarPage() {
                   : stats.streak > 0
                     ? 'Conclui uma tarefa hoje para manter a sequência'
                     : 'Conclui uma tarefa para começar'}
-                {' · '}Recorde: {stats.best_streak}
+                    <br />Recorde: {stats.best_streak}
               </div>
             </div>
           </div>
@@ -505,6 +574,80 @@ export default function CalendarPage() {
         <button type="button" className="btn-secondary" onClick={createCalendar}>
           + Novo calendário
         </button>
+
+                <h3 className="sidebar-section">Categorias</h3>
+
+        <div className="category-list">
+          {categories.map((c) => {
+            const muted = hiddenCats.includes(c.id);
+            return (
+              <div key={c.id} className={`calendar-item${muted ? ' muted' : ''}`}>
+                <span className="category-icon">{c.icon}</span>
+                <span className="calendar-name" title={c.name}>{c.name}</span>
+                <button
+                  type="button"
+                  className={`pill-button${isCategorySolo(c.id) ? ' active' : ''}`}
+                  title="Solo: ver só esta categoria"
+                  onClick={() => soloCategory(c.id)}
+                >
+                  S
+                </button>
+                <button
+                  type="button"
+                  className={`pill-button${muted ? ' active' : ''}`}
+                  title={muted ? 'Mostrar esta categoria' : 'Silenciar: esconder esta categoria'}
+                  onClick={() => toggleCategory(c.id)}
+                >
+                  M
+                </button>
+                <span className="row-actions">
+                  <button type="button" className="icon-button" title="Editar" onClick={() => editCategory(c)}>
+                    ✎
+                  </button>
+                  <button type="button" className="icon-button" title="Apagar" onClick={() => deleteCategory(c)}>
+                    🗑
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+
+          <div className={`calendar-item${hiddenCats.includes(0) ? ' muted' : ''}`}>
+            <span className="category-icon">○</span>
+            <span className="calendar-name">Sem categoria</span>
+            <button
+              type="button"
+              className={`pill-button${isCategorySolo(0) ? ' active' : ''}`}
+              title="Solo: ver só os itens sem categoria"
+              onClick={() => soloCategory(0)}
+            >
+              S
+            </button>
+            <button
+              type="button"
+              className={`pill-button${hiddenCats.includes(0) ? ' active' : ''}`}
+              title="Silenciar: esconder os itens sem categoria"
+              onClick={() => toggleCategory(0)}
+            >
+              M
+            </button>
+            {/* botões invisíveis, só para reservar o mesmo espaço e alinhar a linha */}
+            <span className="row-actions placeholder" aria-hidden="true">
+              <button type="button" className="icon-button" tabIndex={-1}>✎</button>
+              <button type="button" className="icon-button" tabIndex={-1}>🗑</button>
+            </span>
+          </div>
+        </div>
+
+        {hiddenCats.length > 0 && (
+          <button type="button" className="link-button" onClick={() => setHiddenCats([])}>
+            Mostrar todas
+          </button>
+        )}
+
+        <button type="button" className="btn-secondary" onClick={createCategory}>
+          + Nova categoria
+        </button>
       </aside>
 
       <div className="calendar-wrapper">
@@ -539,28 +682,36 @@ export default function CalendarPage() {
           dayCellTopClass="my-day-top"
           events={calendarEvents}
           dateClick={handleDateClick}
-                    eventClass={(arg) =>
-            isDone(arg.event.id, arg.event.start) ? ['event-done'] : []
+
+          eventDisplay="block"
+          eventInnerClass="event-inner"
+          eventClass={(arg) =>
+            [
+              arg.event.allDay ? 'event-allday' : 'event-timed',
+              isOptional(arg.event.id) ? 'event-optional' : '',
+              isDone(arg.event.id, arg.event.start) ? 'event-done' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
           }
           eventContent={(arg) => {
             const task = isTask(arg.event.id);
             const done = task && isDone(arg.event.id, arg.event.start);
+            const icon = categoryIconOf(arg.event.id);
+
             return (
-              <>
-                {task && (
-                  <span className="done-icon" style={{ '--cal-color': calendarColorOf(arg.event.id) }}>
-                    {done ? '✓' : '☐'}
-                  </span>
-                )}
-                {arg.timeText && <b>{arg.timeText} </b>}
-                <span>{arg.event.title}</span>
-              </>
+              <span className="event-line">
+                <span className="event-main">
+                  {task && (
+                    <span className="done-icon">{done ? '✓' : '○'}</span>
+                  )}
+                  {arg.timeText && <b>{arg.timeText} </b>}
+                  {arg.event.title}
+                </span>
+                {icon && <span className="event-icon">{icon}</span>}
+              </span>
             );
           }}
-          listItemEventClass="list-item-event"
-          listItemEventBeforeClass={(data) =>
-            isTask(data.event?.id) ? 'task-dot-hidden' : ''
-          }
           eventClick={handleEventClick}
           height="100%"
         />
@@ -597,12 +748,32 @@ export default function CalendarPage() {
                 </select>
               </label>
 
+              <label>Categoria
+                <select name="category_id" value={form.category_id} onChange={handleChange}>
+                  <option value="">Sem categoria</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                  ))}
+                </select>
+              </label>
+
               <label>Tipo
                 <select name="type" value={form.type} onChange={handleChange}>
                   <option value="event">Evento</option>
                   <option value="task">Tarefa</option>
                 </select>
               </label>
+
+              {form.type === 'task' && (
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={form.is_optional}
+                    onChange={(e) => setForm({ ...form, is_optional: e.target.checked })}
+                  />
+                  Opcional (sem XP nem vida)
+                </label>
+              )}
 
               <label className="check-row">
                 <input type="checkbox" checked={form.all_day} onChange={toggleAllDay} />

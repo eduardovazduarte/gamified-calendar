@@ -450,15 +450,6 @@ html, body, #root {
   color: #64748b;
 }
 
-.task-dot-hidden {
-  display: none !important;
-}
-
-.list-item-event .done-icon {
-  color: var(--cal-color);
-  font-size: 1.1em;
-}
-
 .modal .check-row {
   flex-direction: row;
   align-items: center;
@@ -518,4 +509,101 @@ html, body, #root {
 .sidebar .link-button {
   align-self: flex-start;
   margin-top: 4px;
+}
+
+.sidebar h3.sidebar-section {
+  margin-top: 20px;
+}
+
+.category-icon {
+  display: inline-flex;
+  justify-content: center;
+  width: 18px;
+  font-size: 1rem;
+}
+
+.calendar-item.muted .category-icon {
+  opacity: 0.35;
+}
+
+.category-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.row-actions.placeholder {
+  visibility: hidden;
+}
+
+/* conteúdo do evento: título à esquerda, ícone da categoria à direita */
+.event-inner {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+
+.event-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.event-main {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.event-icon {
+  flex-shrink: 0;
+}
+
+/* eventos com hora: só contorno com a cor do calendário */
+.event-timed {
+  background: transparent !important;
+  border: 1.5px solid var(--fc-event-color) !important;
+  color: var(--text) !important;
+  --fc-event-contrast-color: var(--text) !important;
+}
+
+.event-timed .done-icon {
+  color: var(--fc-event-color);
+}
+
+.event-timed .done-icon:hover {
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.hp-label {
+  font-size: 0.75rem;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+
+.hp-bar {
+  height: 8px;
+  background: #e2e8f0;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.hp-fill {
+  height: 100%;
+  background: #dc2626;
+  transition: width 0.3s;
+}
+
+/* tarefas opcionais: contorno tracejado (com hora) ou linha tracejada interior (dia inteiro) */
+.event-timed.event-optional {
+  border-style: dashed !important;
+}
+
+.event-allday.event-optional {
+  outline: 2px dashed var(--fc-event-contrast-color);
+  outline-offset: -4px;
 }
