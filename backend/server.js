@@ -625,12 +625,13 @@ app.delete('/api/events/:id/complete', async (req, res) => {
   }
 });
 
-// XP e nível do utilizador
-// XP, nível e sequências do utilizador
+// XP, nível, vida e sequências do utilizador
 app.get('/api/stats', requireAuth, async (req, res) => {
   try {
     const user = await pool.query(
-      'SELECT COALESCE(xp, 0) AS xp, COALESCE(level, 1) AS level, COALESCE(hp, 100) AS hp FROM users WHERE id = $1',
+      `SELECT COALESCE(xp, 0) AS xp, COALESCE(level, 1) AS level,
+              COALESCE(hp, 100) AS hp, COALESCE(best_streak, 0) AS saved_best
+       FROM users WHERE id = $1`,
       [req.user.id]
     );
     const daysResult = await pool.query(
@@ -643,12 +644,21 @@ app.get('/api/stats', requireAuth, async (req, res) => {
       [req.user.id]
     );
     const today = (await pool.query("SELECT to_char(NOW(), 'YYYY-MM-DD') AS today")).rows[0].today;
+    const streaks = calcStreaks(daysResult.rows.map((r) => r.day), today);
+
+    // o recorde só sobe: fica guardado o maior valor de sempre
+    const { saved_best, ...rest } = user.rows[0];
+    const best = Math.max(saved_best, streaks.best_streak);
+    if (best > saved_best) {
+      await pool.query('UPDATE users SET best_streak = $1 WHERE id = $2', [best, req.user.id]);
+    }
 
     res.json({
-      ...user.rows[0],
+      ...rest,
       xp_per_level: XP_PER_LEVEL,
       max_hp: MAX_HP,
-      ...calcStreaks(daysResult.rows.map((r) => r.day), today),
+      ...streaks,
+      best_streak: best,
     });
   } catch (err) {
     console.error(err);

@@ -4,6 +4,7 @@ CREATE TABLE users (
   email VARCHAR(255) UNIQUE NOT NULL,
   password_hash VARCHAR(255),
   hp INTEGER NOT NULL DEFAULT 100,
+  best_streak INTEGER NOT NULL DEFAULT 0,
   xp INTEGER DEFAULT 0,
   level INTEGER DEFAULT 1,
   categories_seeded BOOLEAN NOT NULL DEFAULT false,

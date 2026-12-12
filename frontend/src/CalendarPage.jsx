@@ -5,6 +5,7 @@ import dayGridPlugin from '@fullcalendar/react/daygrid';
 import timeGridPlugin from '@fullcalendar/react/timegrid';
 import interactionPlugin from '@fullcalendar/react/interaction';
 import rrulePlugin from '@fullcalendar/rrule';
+import ptLocale from '@fullcalendar/react/locales/pt';
 
 import '@fullcalendar/react/skeleton.css';
 import '@fullcalendar/react/themes/classic/theme.css';
@@ -527,7 +528,7 @@ export default function CalendarPage() {
                   title="Solo: ver só este calendário"
                   onClick={() => soloCalendar(c.id)}
                 >
-                  S
+                  !
                 </button>
                 <button
                   type="button"
@@ -575,7 +576,7 @@ export default function CalendarPage() {
           + Novo calendário
         </button>
 
-                <h3 className="sidebar-section">Categorias</h3>
+        <h3 className="sidebar-section">Categorias</h3>
 
         <div className="category-list">
           {categories.map((c) => {
@@ -590,7 +591,7 @@ export default function CalendarPage() {
                   title="Solo: ver só esta categoria"
                   onClick={() => soloCategory(c.id)}
                 >
-                  S
+                  !
                 </button>
                 <button
                   type="button"
@@ -621,7 +622,7 @@ export default function CalendarPage() {
               title="Solo: ver só os itens sem categoria"
               onClick={() => soloCategory(0)}
             >
-              S
+              !
             </button>
             <button
               type="button"
@@ -660,6 +661,7 @@ export default function CalendarPage() {
             interactionPlugin,
           ]}
           initialView="dayGridMonth"
+          locale={ptLocale}
           headerToolbar={{
             left: 'addEvent prev,next today',
             center: 'title',
