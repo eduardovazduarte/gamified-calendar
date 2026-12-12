@@ -41,6 +41,13 @@ const toLocalIso = (d) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };
 
+// true se neste dia há mudança de hora (verão/inverno) no fuso do browser
+const isClockChangeDay = (date) => {
+  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const next = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+  return start.getTimezoneOffset() !== next.getTimezoneOffset();
+};
+
 // "FREQ=WEEKLY;BYDAY=TU,TH" -> { FREQ: 'WEEKLY', BYDAY: 'TU,TH' }
 const parseRrule = (rrule) =>
   Object.fromEntries(
@@ -680,7 +687,9 @@ export default function CalendarPage() {
           buttonClass={(info) =>
             info.isSelected ? 'my-button my-button-active' : 'my-button'
           }
-          dayCellClass="my-cell"
+          dayCellClass={(info) =>
+            ['my-cell', isClockChangeDay(info.date) ? 'clock-change-day' : ''].filter(Boolean).join(' ')
+          }
           dayCellTopClass="my-day-top"
           events={calendarEvents}
           dateClick={handleDateClick}

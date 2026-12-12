@@ -607,3 +607,32 @@ html, body, #root {
   outline: 2px dashed var(--fc-event-contrast-color);
   outline-offset: -4px;
 }
+
+/* dias em que muda a hora */
+.clock-change-day {
+  background-color: #dbeafe !important;
+}
+
+.clock-change-day:hover {
+  background-color: #bfdbfe !important;
+}
+
+.clock-change-day {
+  position: relative;
+}
+
+.clock-change-day:hover::after {
+  content: 'Mudança de hora';
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--text);
+  color: white;
+  font-size: 0.7rem;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
