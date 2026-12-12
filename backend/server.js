@@ -3,6 +3,7 @@ const cors = require('cors');
 require('dotenv').config();
 const pool = require('./db');
 const { router: authRouter, requireAuth } = require('./auth');
+const { rrulestr } = require('rrule');
 
 const app = express();
 app.use(cors());
@@ -518,6 +519,8 @@ async function getTask(eventId, userId) {
 const XP_PER_TASK = 10;
 const XP_PER_LEVEL = 100;
 const MAX_HP = 100;
+const HP_PER_MISS = 10;
+const MAX_SETTLE_DAYS = 30;
 
 //dias com conclusões
 function calcStreaks(days, today) {
@@ -543,17 +546,130 @@ function calcStreaks(days, today) {
   return { streak: current, best_streak: best, done_today: nums[0] === todayNum };
 }
 
-// Muda o XP ao utilizador e recalcula o nível
+// Calcula o XP ao utilizador e recalcula o nível. Ao subir de nível, a vida enche.
+// Com delta 0 só devolve o estado atual.
 async function addXp(userId, delta) {
   const result = await pool.query(
     `UPDATE users
      SET xp = GREATEST(COALESCE(xp, 0) + $1::int, 0),
-         level = (GREATEST(COALESCE(xp, 0) + $1::int, 0) / $2::int) + 1
+         level = (GREATEST(COALESCE(xp, 0) + $1::int, 0) / $2::int) + 1,
+         hp = CASE
+                WHEN (GREATEST(COALESCE(xp, 0) + $1::int, 0) / $2::int) + 1 > COALESCE(level, 1)
+                THEN $4::int
+                ELSE hp
+              END
      WHERE id = $3
-     RETURNING xp, level`,
-    [delta, XP_PER_LEVEL, userId]
+     RETURNING xp, level, hp`,
+    [delta, XP_PER_LEVEL, userId, MAX_HP]
   );
   return result.rows[0];
+}
+
+// Acerta a vida: cada ocorrência de tarefa que passou sem ser concluída tira vida.
+// Corre uma vez por dia (o FOR UPDATE impede que dois pedidos em simultâneo a apliquem duas vezes).
+async function settleMissedTasks(userId) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const u = await client.query(
+      `SELECT COALESCE(xp, 0) AS xp, COALESCE(hp, $2::int) AS hp,
+              to_char(hp_checked_on, 'YYYY-MM-DD') AS from_day,
+              to_char(CURRENT_DATE, 'YYYY-MM-DD') AS today
+       FROM users WHERE id = $1 FOR UPDATE`,
+      [userId, MAX_HP]
+    );
+    if (u.rows.length === 0) {
+      await client.query('COMMIT');
+      return { missed: 0, hp_lost: 0, deaths: 0, levels_lost: 0 };
+    }
+    const { today, from_day } = u.rows[0];
+    let { xp, hp } = u.rows[0];
+
+    const levelBefore = Math.floor(xp / XP_PER_LEVEL) + 1;
+    let deaths = 0;
+
+    if (from_day >= today) {
+      await client.query('COMMIT');
+      return { missed: 0, hp_lost: 0, deaths: 0, levels_lost: 0 };
+    }
+
+    // não acertar mais do que MAX_SETTLE_DAYS dias de uma vez
+    const dayNum = (d) => Math.round(new Date(`${d}T00:00:00Z`).getTime() / 86400000);
+    const earliest = new Date((dayNum(today) - MAX_SETTLE_DAYS) * 86400000)
+      .toISOString()
+      .slice(0, 10);
+    const fromDay = from_day < earliest ? earliest : from_day;
+    const windowStart = `${fromDay}T00:00:00`;
+    const windowEnd = `${today}T00:00:00`; // exclusivo: hoje ainda não passou
+
+    // tarefas que contam (não opcionais) e as ocorrências já concluídas
+    const tasks = await client.query(
+      `SELECT e.id, e.rrule, COALESCE(e.exdates, '{}') AS exdates,
+              to_char(e.start_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS start_iso,
+              to_char(e.start_time, 'YYYYMMDD"T"HH24MISS') AS start_rrule
+       FROM events e
+       JOIN calendars c ON c.id = e.calendar_id
+       WHERE c.owner_id = $1 AND e.type = 'task' AND e.is_optional = false`,
+      [userId]
+    );
+    const completions = await client.query(
+      `SELECT ec.event_id, ec.occurrence
+       FROM event_completions ec
+       JOIN events e ON e.id = ec.event_id
+       JOIN calendars c ON c.id = e.calendar_id
+       WHERE c.owner_id = $1`,
+      [userId]
+    );
+    const done = new Set(completions.rows.map((r) => `${r.event_id}|${r.occurrence}`));
+
+    // ocorrências dentro da janela, sem as apagadas nem as concluídas
+    const missed = [];
+    for (const t of tasks.rows) {
+      let occurrences;
+      if (t.rrule) {
+        const rule = rrulestr(`DTSTART:${t.start_rrule}\nRRULE:${t.rrule}`);
+        occurrences = rule
+          .between(new Date(`${fromDay}T00:00:00Z`), new Date(`${today}T00:00:00Z`), true)
+          .map((d) => d.toISOString().slice(0, 19));
+      } else {
+        occurrences = [t.start_iso];
+      }
+      for (const occ of occurrences) {
+        if (occ < windowStart || occ >= windowEnd) continue;
+        if (t.exdates.includes(occ)) continue;
+        if (done.has(`${t.id}|${occ}`)) continue;
+        missed.push(occ);
+      }
+    }
+    missed.sort();
+
+    // aplica as perdas por ordem; aos 0 de vida desce um nível e a vida volta ao máximo
+    for (let i = 0; i < missed.length; i++) {
+      hp -= HP_PER_MISS;
+      if (hp <= 0) {
+        deaths += 1;
+        xp = Math.max(0, (Math.floor(xp / XP_PER_LEVEL) - 1) * XP_PER_LEVEL);
+        hp = MAX_HP;
+      }
+    }
+
+    await client.query(
+      `UPDATE users SET xp = $1, level = $2, hp = $3, hp_checked_on = CURRENT_DATE WHERE id = $4`,
+      [xp, Math.floor(xp / XP_PER_LEVEL) + 1, hp, userId]
+    );
+    await client.query('COMMIT');
+    return {
+      missed: missed.length,
+      hp_lost: missed.length * HP_PER_MISS,
+      deaths,
+      levels_lost: levelBefore - (Math.floor(xp / XP_PER_LEVEL) + 1),
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 // Todas as conclusões do utilizador
@@ -628,6 +744,7 @@ app.delete('/api/events/:id/complete', async (req, res) => {
 // XP, nível, vida e sequências do utilizador
 app.get('/api/stats', requireAuth, async (req, res) => {
   try {
+    const settled = await settleMissedTasks(req.user.id);
     const user = await pool.query(
       `SELECT COALESCE(xp, 0) AS xp, COALESCE(level, 1) AS level,
               COALESCE(hp, 100) AS hp, COALESCE(best_streak, 0) AS saved_best
@@ -659,6 +776,7 @@ app.get('/api/stats', requireAuth, async (req, res) => {
       max_hp: MAX_HP,
       ...streaks,
       best_streak: best,
+      settled,
     });
   } catch (err) {
     console.error(err);
