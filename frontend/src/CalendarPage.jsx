@@ -61,6 +61,47 @@ const WEEKDAYS = [
 
 const PALETTE = ['#4f46e5', '#16a34a', '#dc2626', '#d97706', '#0891b2', '#c026d3', '#64748b'];
 
+const ICON_SUGGESTIONS = [
+  '💪', '📚', '🧘', '🎯', '💰', '🤝', '🏠', '❤️', '🎉', '🎨', '☀️', '🙏',
+  '⭐', '💼', '🛒', '✈️', '🍎', '🎵', '🐶', '🧹',
+];
+const ICON_PATHS = {
+  edit: <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />,
+  trash: (
+    <>
+      <polyline points="3 6 5 6 21 6" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6" />
+      <path d="M14 11v6" />
+      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+    </>
+  ),
+  close: (
+    <>
+      <line x1="18" y1="6" x2="6" y2="18" />
+      <line x1="6" y1="6" x2="18" y2="18" />
+    </>
+  ),
+};
+
+function SvgIcon({ name }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {ICON_PATHS[name]}
+    </svg>
+  );
+}
+
 // "1, 10, 40, x" -> "1,10" (só dias válidos, de 1 a 31)
 const cleanMonthDays = (text) =>
   (text || '')
@@ -99,6 +140,55 @@ const buildRrule = (repeat, untilDate, baseRrule, byday = [], bymonthday = '') =
 const untilToInput = (until) =>
   until ? `${until.slice(0, 4)}-${until.slice(4, 6)}-${until.slice(6, 8)}` : '';
 
+// Converte um evento (como vem da API) nos valores do formulário
+const eventToForm = (event) => {
+  const rule = parseRrule(event.rrule);
+  return {
+    title: event.title,
+    description: event.description || '',
+    calendar_id: event.calendar_id,
+    type: event.type || 'event',
+    all_day: !!event.all_day,
+    category_id: event.category_id || '',
+    is_optional: !!event.is_optional,
+    start_time: toInputFormat(event.start_time),
+    end_time: toInputFormat(event.end_time),
+    repeat: rule.FREQ || 'none',
+    repeat_until: untilToInput(rule.UNTIL),
+    base_rrule: event.rrule || '',
+    byday: rule.BYDAY ? rule.BYDAY.split(',') : [],
+    bymonthday: rule.BYMONTHDAY || '',
+  };
+};
+
+const WEEKDAY_NAMES = {
+  MO: 'segundas', TU: 'terças', WE: 'quartas', TH: 'quintas',
+  FR: 'sextas', SA: 'sábados', SU: 'domingos',
+};
+
+// Texto da repetição para a janela de detalhes (null se não repete)
+const describeRepeat = (f) => {
+  if (f.repeat === 'none') return null;
+  let text = {
+    DAILY: 'Todos os dias',
+    WEEKLY: 'Todas as semanas',
+    MONTHLY: 'Todos os meses',
+    YEARLY: 'Todos os anos',
+  }[f.repeat];
+  if (f.repeat === 'WEEKLY' && f.byday.length) {
+    text += ` (${f.byday.map((d) => WEEKDAY_NAMES[d]).join(', ')})`;
+  }
+  const days = cleanMonthDays(f.bymonthday);
+  if (f.repeat === 'MONTHLY' && days) text += ` (dias ${days.replace(/,/g, ', ')})`;
+  if (f.repeat_until) text += `, até ${f.repeat_until.split('-').reverse().join('/')}`;
+  return text;
+};
+
+const formatLongDay = (dayIso) =>
+  new Date(`${dayIso}T00:00:00`).toLocaleDateString('pt-PT', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+  });
+
 export default function CalendarPage() {
   const { user, logout } = useAuth();
   const [calendars, setCalendars] = useState([]);
@@ -115,6 +205,9 @@ export default function CalendarPage() {
   const [askDeleteScope, setAskDeleteScope] = useState(false);
   const [categories, setCategories] = useState([]);
   const [hiddenCats, setHiddenCats] = useState([]); // ids escondidos; 0 = "Sem categoria"
+  const [notice, setNotice] = useState(null);
+  const [editor, setEditor] = useState(null);
+  const [mode, setMode] = useState('edit'); // 'view' = detalhes, 'edit' = formulário
 
   const [stats, setStats] = useState({
     hp: 100,
@@ -155,7 +248,13 @@ export default function CalendarPage() {
   }, []);
 
   const loadStats = useCallback(() => {
-    api.get('/stats').then((res) => setStats(res.data));
+    api.get('/stats').then((res) => {
+      setStats(res.data);
+      // só vem preenchido na primeira leitura do dia, quando o servidor acerta as contas
+      if (res.data.settled && res.data.settled.missed > 0) {
+        setNotice(res.data.settled);
+      }
+    });
   }, []);
 
   const loadCategories = useCallback(() => {
@@ -234,23 +333,48 @@ export default function CalendarPage() {
   const soloCategory = (id) =>
     setHiddenCats(isCategorySolo(id) ? [] : allCategoryIds().filter((x) => x !== id));
 
-  const createCategory = () => {
-    const name = window.prompt('Nome da nova categoria:');
-    if (!name || !name.trim()) return;
-    const icon = window.prompt('Ícone (um emoji):', '⭐');
-    api
-      .post('/categories', { name: name.trim(), icon: (icon || '').trim() || '⭐' })
-      .then(loadCategories);
-  };
+    const openCalendarForm = (c = null) =>
+    setEditor({
+      kind: 'calendar',
+      id: c ? c.id : null,
+      name: c ? c.name : '',
+      color: c ? c.color : PALETTE[calendars.length % PALETTE.length],
+      icon: '',
+      error: '',
+    });
 
-  const editCategory = (c) => {
-    const name = window.prompt('Nome da categoria:', c.name);
-    if (name === null) return;
-    const icon = window.prompt('Ícone (um emoji):', c.icon);
-    if (icon === null) return;
-    api
-      .put(`/categories/${c.id}`, { name: name.trim(), icon: icon.trim() })
-      .then(loadCategories);
+  const openCategoryForm = (c = null) =>
+    setEditor({
+      kind: 'category',
+      id: c ? c.id : null,
+      name: c ? c.name : '',
+      color: '',
+      icon: c ? c.icon : '⭐',
+      error: '',
+    });
+
+  const saveEditor = (e) => {
+    e.preventDefault();
+    const name = editor.name.trim();
+    if (!name) return;
+
+    const isCalendar = editor.kind === 'calendar';
+    const path = isCalendar ? '/calendars' : '/categories';
+    const body = isCalendar
+      ? { name, color: editor.color }
+      : { name, icon: editor.icon.trim() || '⭐' };
+
+    const request = editor.id
+      ? api.put(`${path}/${editor.id}`, body)
+      : api.post(path, body);
+
+    request
+      .then(() => {
+        if (isCalendar) loadCalendars();
+        else loadCategories();
+        setEditor(null);
+      })
+      .catch(() => setEditor((ed) => ({ ...ed, error: 'Não foi possível guardar. Tenta outra vez.' })));
   };
 
   const deleteCategory = (c) => {
@@ -279,22 +403,7 @@ export default function CalendarPage() {
       });
   };
 
-  const createCalendar = () => {
-    const name = window.prompt('Nome do novo calendário:');
-    if (!name || !name.trim()) return;
-    api
-      .post('/calendars', {
-        name: name.trim(),
-        color: PALETTE[calendars.length % PALETTE.length],
-      })
-      .then(loadCalendars);
-  };
 
-    const renameCalendar = (c) => {
-    const name = window.prompt('Novo nome do calendário:', c.name);
-    if (!name || !name.trim() || name.trim() === c.name) return;
-    api.put(`/calendars/${c.id}`, { name: name.trim() }).then(loadCalendars);
-  };
 
   const changeCalendarColor = (c, color) => {
     api.put(`/calendars/${c.id}`, { color }).then(() => {
@@ -334,6 +443,7 @@ export default function CalendarPage() {
     setEditingId(null);
     setForm({ ...emptyForm, calendar_id: getDefaultCalendarId() });
     setShowForm(true);
+    setMode('edit');
   };
 
   const handleDateClick = (info) => {
@@ -345,39 +455,24 @@ export default function CalendarPage() {
       end_time: info.dateStr + 'T10:00',
     });
     setShowForm(true);
+    setMode('edit');
   };
 
 
 
   const handleEventClick = (info) => {
-    const event = events.find((e) => String(e.id) === info.event.id);
-
-    // clique no ícone da tarefa: conclui/desfaz sem abrir o formulário
+    // clique no ícone da tarefa: conclui/desfaz sem abrir a janela
     if (info.jsEvent.target.closest('.done-icon') && isTask(info.event.id)) {
       toggleDone(info.event.id, toLocalIso(info.event.start));
       return;
     }
 
+    const event = events.find((e) => String(e.id) === info.event.id);
     if (!event) return;
-    const rule = parseRrule(event.rrule);
     setEditingId(event.id);
     setOccurrence(toLocalIso(info.event.start));
-    setForm({
-      title: event.title,
-      calendar_id: event.calendar_id,
-      type: event.type || 'event',
-      all_day: !!event.all_day,
-      category_id: event.category_id || '',
-      is_optional: !!event.is_optional,
-      description: event.description || '',
-      start_time: toInputFormat(event.start_time),
-      end_time: toInputFormat(event.end_time),
-      repeat: rule.FREQ || 'none',
-      repeat_until: untilToInput(rule.UNTIL),
-      base_rrule: event.rrule || '',
-      byday: rule.BYDAY ? rule.BYDAY.split(',') : [],
-      bymonthday: rule.BYMONTHDAY || '',
-    });
+    setForm(eventToForm(event));
+    setMode('view');
     setShowForm(true);
   };
 
@@ -387,6 +482,7 @@ export default function CalendarPage() {
     setForm(emptyForm);
     setOccurrence('');
     setAskDeleteScope(false);
+    setMode('edit');
   };
 
    const handleSubmit = (e) => {
@@ -426,10 +522,14 @@ export default function CalendarPage() {
       });
   };
 
-  const handleDelete = () => {
-    // evento repetido: pergunta primeiro o que apagar
-    if (form.base_rrule) setAskDeleteScope(true);
-    else deleteEvent();
+  const cancelEdit = () => {
+    const event = events.find((e) => e.id === editingId);
+    if (event) {
+      setForm(eventToForm(event));
+      setMode('view');
+    } else {
+      closeForm();
+    }
   };
 
   const calendarEvents = useMemo(() => {
@@ -461,6 +561,12 @@ export default function CalendarPage() {
         };
       });
   }, [events, calendars, hidden, hiddenCats]);
+
+  const detailCalendar = calendars.find((c) => String(c.id) === String(form.calendar_id));
+  const detailCategory = categories.find((c) => String(c.id) === String(form.category_id));
+  const detailDone = completions.includes(`${editingId}|${occurrence}`);
+  const detailDay = occurrence ? formatLongDay(occurrence.slice(0, 10)) : '';
+  const detailRepeat = describeRepeat(form);
 
   return (
     <div className="page">
@@ -508,70 +614,72 @@ export default function CalendarPage() {
         </div>
 
         <h3>Calendários</h3>
-                {calendars.map((c) => {
-          const muted = hidden.includes(c.id);
-          const solo =
-            !muted &&
-            calendars.length > 1 &&
-            calendars.every((o) => o.id === c.id || hidden.includes(o.id));
+          <div className="calendar-list">
+            {calendars.map((c) => {
+            const muted = hidden.includes(c.id);
+            const solo =
+              !muted &&
+              calendars.length > 1 &&
+              calendars.every((o) => o.id === c.id || hidden.includes(o.id));
 
-          return (
-            <div key={c.id}>
-              <div className={`calendar-item${muted ? ' muted' : ''}`}>
-                <button
-                  type="button"
-                  className="icon-button"
-                  title="Mudar cor"
-                  onClick={() => setColorFor(colorFor === c.id ? null : c.id)}
-                >
-                  <span className="color-dot" style={{ background: c.color }} />
-                </button>
-
-                <span className="calendar-name" title={c.name}>{c.name}</span>
-
-                <button
-                  type="button"
-                  className={`pill-button${solo ? ' active' : ''}`}
-                  title="Solo: ver só este calendário"
-                  onClick={() => soloCalendar(c.id)}
-                >
-                  !
-                </button>
-                <button
-                  type="button"
-                  className={`pill-button${muted ? ' active' : ''}`}
-                  title={muted ? 'Mostrar este calendário' : 'Silenciar: esconder este calendário'}
-                  onClick={() => toggleCalendar(c.id)}
-                >
-                  M
-                </button>
-
-                <span className="row-actions">
-                  <button type="button" className="icon-button" title="Renomear" onClick={() => renameCalendar(c)}>
-                    ✎
+            return (
+              <div key={c.id}>
+                <div className={`calendar-item${muted ? ' muted' : ''}`}>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title="Mudar cor"
+                    onClick={() => setColorFor(colorFor === c.id ? null : c.id)}
+                  >
+                    <span className="color-dot" style={{ background: c.color }} />
                   </button>
-                  <button type="button" className="icon-button" title="Apagar" onClick={() => deleteCalendar(c)}>
-                    🗑
-                  </button>
-                </span>
-              </div>
 
-              {colorFor === c.id && (
-                <div className="color-swatches">
-                  {PALETTE.map((color) => (
-                    <button
-                      key={color}
-                      type="button"
-                      className="swatch"
-                      style={{ background: color }}
-                      onClick={() => changeCalendarColor(c, color)}
-                    />
-                  ))}
+                  <span className="calendar-name" title={c.name}>{c.name}</span>
+
+                  <button
+                    type="button"
+                    className={`pill-button${solo ? ' active' : ''}`}
+                    title="Solo: ver só este calendário"
+                    onClick={() => soloCalendar(c.id)}
+                  >
+                    !
+                  </button>
+                  <button
+                    type="button"
+                    className={`pill-button${muted ? ' active' : ''}`}
+                    title={muted ? 'Mostrar este calendário' : 'Silenciar: esconder este calendário'}
+                    onClick={() => toggleCalendar(c.id)}
+                  >
+                    M
+                  </button>
+
+                  <span className="row-actions">
+                    <button type="button" className="icon-button" title="Renomear" onClick={() => openCalendarForm(c)}>
+                      ✎
+                    </button>
+                    <button type="button" className="icon-button" title="Apagar" onClick={() => deleteCalendar(c)}>
+                      🗑
+                    </button>
+                  </span>
                 </div>
-              )}
-            </div>
-          );
-        })}
+
+                {colorFor === c.id && (
+                  <div className="color-swatches">
+                    {PALETTE.map((color) => (
+                      <button
+                        key={color}
+                        type="button"
+                        className="swatch"
+                        style={{ background: color }}
+                        onClick={() => changeCalendarColor(c, color)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
 
         {hidden.length > 0 && (
           <button type="button" className="link-button" onClick={() => setHidden([])}>
@@ -579,7 +687,7 @@ export default function CalendarPage() {
           </button>
         )}
         
-        <button type="button" className="btn-secondary" onClick={createCalendar}>
+        <button type="button" className="btn-secondary" onClick={() => openCalendarForm()}>
           + Novo calendário
         </button>
 
@@ -609,7 +717,7 @@ export default function CalendarPage() {
                   M
                 </button>
                 <span className="row-actions">
-                  <button type="button" className="icon-button" title="Editar" onClick={() => editCategory(c)}>
+                  <button type="button" className="icon-button" title="Editar" onClick={() => openCategoryForm(c)}>
                     ✎
                   </button>
                   <button type="button" className="icon-button" title="Apagar" onClick={() => deleteCategory(c)}>
@@ -653,7 +761,7 @@ export default function CalendarPage() {
           </button>
         )}
 
-        <button type="button" className="btn-secondary" onClick={createCategory}>
+        <button type="button" className="btn-secondary" onClick={() => openCategoryForm()}>
           + Nova categoria
         </button>
       </aside>
@@ -676,7 +784,7 @@ export default function CalendarPage() {
           }}
           buttons={{
             addEvent: {
-              text: '+ Novo evento',
+              text: '+ Novo',
               click: openNewEvent,
             },
             logout: {
@@ -729,168 +837,379 @@ export default function CalendarPage() {
       </div>
 
       {showForm && (
-        <div className="modal-overlay" onClick={closeForm}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>{editingId ? 'Editar evento' : 'Novo evento'}</h3>
-            <form onSubmit={handleSubmit}>
-              <input
-                name="title"
-                placeholder="Título"
-                value={form.title}
-                onChange={handleChange}
-                required
-              />
-              <input
-                name="description"
-                placeholder="Descrição"
-                value={form.description}
-                onChange={handleChange}
-              />
+        <div className="modal-overlay" onClick={mode === 'view' ? closeForm : undefined}>
+          <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+            {mode === 'view' ? (
+              <>
+                <div className="detail-header">
+                  <h3 className="detail-title">{form.title}</h3>
+                  <div className="detail-actions">
+                    <button type="button" className="icon-button" title="Editar" aria-label="Editar" onClick={() => setMode('edit')}>
+                      <SvgIcon name="edit" />
+                    </button>
+                    <button type="button" className="icon-button danger" title="Apagar" aria-label="Apagar" onClick={() => setAskDeleteScope(true)}>
+                      <SvgIcon name="trash" />
+                    </button>
+                    <button type="button" className="icon-button" title="Fechar" aria-label="Fechar" onClick={closeForm}>
+                      <SvgIcon name="close" />
+                    </button>
+                  </div>
+                </div>
 
-              <label>Calendário
-                <select
-                  name="calendar_id"
-                  value={form.calendar_id}
+                <div className="badges">
+                  <span className="badge">
+                    {form.type === 'task' ? (form.is_optional ? 'Tarefa opcional' : 'Tarefa') : 'Evento'}
+                  </span>
+                  {form.type === 'task' && (
+                    <span className={`badge ${detailDone ? 'done' : 'pending'}`}>
+                      {detailDone ? '✓ Concluída' : 'Por fazer'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="detail-body">
+                  <section className="form-section">
+                    <h4 className="section-title">Quando</h4>
+                    <div className="detail-value">{detailDay}</div>
+                    <div className="detail-value muted">
+                      {form.all_day
+                        ? 'Todo o dia'
+                        : `${form.start_time.slice(11, 16)} – ${form.end_time.slice(11, 16)}`}
+                    </div>
+                  </section>
+
+                  {detailRepeat && (
+                    <section className="form-section">
+                      <h4 className="section-title">Repetição</h4>
+                      <div className="detail-value">{detailRepeat}</div>
+                    </section>
+                  )}
+
+                  <section className="form-section">
+                    <h4 className="section-title">Organização</h4>
+                    <div className="two-cols">
+                      <div className="detail-field">
+                        <span className="detail-label">Calendário</span>
+                        <span className="detail-value">
+                          {detailCalendar && (
+                            <span className="color-dot" style={{ background: detailCalendar.color }} />
+                          )}
+                          {detailCalendar ? detailCalendar.name : '—'}
+                        </span>
+                      </div>
+                      <div className="detail-field">
+                        <span className="detail-label">Categoria</span>
+                        <span className={`detail-value${detailCategory ? '' : ' muted'}`}>
+                          {detailCategory
+                            ? `${detailCategory.icon} ${detailCategory.name}`
+                            : 'Sem categoria'}
+                        </span>
+                      </div>
+                    </div>
+                  </section>
+
+                  {form.description && (
+                    <section className="form-section">
+                      <h4 className="section-title">Notas</h4>
+                      <div className="detail-value">{form.description}</div>
+                    </section>
+                  )}
+                </div>
+
+                {askDeleteScope ? (
+                  <div className="delete-scope">
+                    {form.base_rrule ? (
+                      <>
+                        <p>Apagar evento repetido:</p>
+                        <button type="button" className="btn-secondary" onClick={() => deleteEvent('this')}>
+                          Só este evento
+                        </button>
+                        <button type="button" className="btn-secondary" onClick={() => deleteEvent('following')}>
+                          Este e os seguintes
+                        </button>
+                        <button type="button" className="btn-danger" onClick={() => deleteEvent('all')}>
+                          Todos os eventos
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <p>Apagar {form.type === 'task' ? 'esta tarefa' : 'este evento'}?</p>
+                        <button type="button" className="btn-danger" onClick={() => deleteEvent('all')}>
+                          Apagar
+                        </button>
+                      </>
+                    )}
+                    <button type="button" className="link-button" onClick={() => setAskDeleteScope(false)}>
+                      Voltar
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {editingIsTask && (
+                      <button
+                        type="button"
+                        className={detailDone ? 'btn-secondary btn-block' : 'btn-success btn-block'}
+                        onClick={() => toggleDone(editingId, occurrence).then((ok) => ok && closeForm())}
+                      >
+                        {detailDone
+                          ? 'Desfazer conclusão'
+                          : form.base_rrule
+                            ? 'Concluir esta ocorrência'
+                            : 'Concluir tarefa'}
+                      </button>
+                    )}
+                  </>
+                )}
+              </>
+            ) : (
+              <form onSubmit={handleSubmit}>
+                <h3>
+                  {editingId ? 'Editar' : ''} {form.type === 'task' ? 'Nova tarefa' : 'Novo evento'}
+                </h3>
+
+                <input
+                  className="title-input"
+                  name="title"
+                  placeholder="Título"
+                  value={form.title}
                   onChange={handleChange}
-                >
-                  {calendars.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
-              </label>
+                  required
+                  autoFocus
+                />
 
-              <label>Categoria
-                <select name="category_id" value={form.category_id} onChange={handleChange}>
-                  <option value="">Sem categoria</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
-                  ))}
-                </select>
-              </label>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={form.type === 'event' ? 'active' : ''}
+                    onClick={() => setForm({ ...form, type: 'event' })}
+                  >
+                    Evento
+                  </button>
+                  <button
+                    type="button"
+                    className={form.type === 'task' ? 'active' : ''}
+                    onClick={() => setForm({ ...form, type: 'task' })}
+                  >
+                    Tarefa
+                  </button>
+                </div>
 
-              <label>Tipo
-                <select name="type" value={form.type} onChange={handleChange}>
-                  <option value="event">Evento</option>
-                  <option value="task">Tarefa</option>
-                </select>
-              </label>
-
-              {form.type === 'task' && (
-                <label className="check-row">
-                  <input
-                    type="checkbox"
-                    checked={form.is_optional}
-                    onChange={(e) => setForm({ ...form, is_optional: e.target.checked })}
-                  />
-                  Opcional (sem XP nem vida)
-                </label>
-              )}
-
-              <label className="check-row">
-                <input type="checkbox" checked={form.all_day} onChange={toggleAllDay} />
-                Todo o dia
-              </label>
-
-              {form.all_day ? (
-                <label>Data
-                  <input type="date" value={form.start_time.slice(0, 10)} onChange={handleDayChange} required />
-                </label>
-              ) : (
-                <>
-                  <label>Início
-                    <input type="datetime-local" name="start_time" value={form.start_time} onChange={handleChange} required />
+                {form.type === 'task' && (
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      checked={form.is_optional}
+                      onChange={(e) => setForm({ ...form, is_optional: e.target.checked })}
+                    />
+                    Opcional (sem XP nem vida)
                   </label>
-                  <label>Fim
-                    <input type="datetime-local" name="end_time" value={form.end_time} onChange={handleChange} required />
+                )}
+
+                <section className="form-section">
+                  <h4 className="section-title">Quando</h4>
+                  <label className="check-row">
+                    <input type="checkbox" checked={form.all_day} onChange={toggleAllDay} />
+                    Todo o dia
                   </label>
-                </>
-              )}
-
-              <label>Repetir
-                <select name="repeat" value={form.repeat} onChange={handleChange}>
-                  <option value="none">Não repete</option>
-                  <option value="DAILY">Todos os dias</option>
-                  <option value="WEEKLY">Todas as semanas</option>
-                  <option value="MONTHLY">Todos os meses</option>
-                  <option value="YEARLY">Todos os anos</option>
-                </select>
-              </label>
-
-              {form.repeat === 'WEEKLY' && (
-                <div className="weekday-picker">
-                  {WEEKDAYS.map(([code, label]) => (
-                    <label key={code}>
-                      <input
-                        type="checkbox"
-                        checked={form.byday.includes(code)}
-                        onChange={() => toggleWeekday(code)}
-                      />
-                      {label}
+                  {form.all_day ? (
+                    <label>Data
+                      <input type="date" value={form.start_time.slice(0, 10)} onChange={handleDayChange} required />
                     </label>
-                  ))}
+                  ) : (
+                    <div className="two-cols">
+                      <label>Início
+                        <input type="datetime-local" name="start_time" value={form.start_time} onChange={handleChange} required />
+                      </label>
+                      <label>Fim
+                        <input type="datetime-local" name="end_time" value={form.end_time} onChange={handleChange} required />
+                      </label>
+                    </div>
+                  )}
+                </section>
+
+                <section className="form-section">
+                  <h4 className="section-title">Repetição</h4>
+                  <select
+                    name="repeat"
+                    aria-label="Repetição"
+                    value={form.repeat}
+                    onChange={handleChange}
+                  >
+                    <option value="none">Não repete</option>
+                    <option value="DAILY">Todos os dias</option>
+                    <option value="WEEKLY">Todas as semanas</option>
+                    <option value="MONTHLY">Todos os meses</option>
+                    <option value="YEARLY">Todos os anos</option>
+                  </select>
+
+                  {form.repeat === 'WEEKLY' && (
+                    <div className="weekday-picker">
+                      {WEEKDAYS.map(([code, label]) => (
+                        <label key={code}>
+                          <input
+                            type="checkbox"
+                            checked={form.byday.includes(code)}
+                            onChange={() => toggleWeekday(code)}
+                          />
+                          {label}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  {form.repeat === 'MONTHLY' && (
+                    <label>Dias do mês (ex: 1,10)
+                      <input
+                        name="bymonthday"
+                        placeholder="Vazio = mesmo dia do evento"
+                        value={form.bymonthday}
+                        onChange={handleChange}
+                      />
+                    </label>
+                  )}
+
+                  {form.repeat !== 'none' && (
+                    <label>Até (opcional)
+                      <input type="date" name="repeat_until" value={form.repeat_until} onChange={handleChange} />
+                    </label>
+                  )}
+                </section>
+
+                <section className="form-section">
+                  <h4 className="section-title">Organização</h4>
+                  <div className="two-cols">
+                    <label>Calendário
+                      <select name="calendar_id" value={form.calendar_id} onChange={handleChange}>
+                        {calendars.map((c) => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>Categoria
+                      <select name="category_id" value={form.category_id} onChange={handleChange}>
+                        <option value="">Sem categoria</option>
+                        {categories.map((c) => (
+                          <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                </section>
+
+                <section className="form-section">
+                  <h4 className="section-title">Notas</h4>
+                  <textarea
+                    name="description"
+                    rows={2}
+                    placeholder="Descrição (opcional)"
+                    value={form.description}
+                    onChange={handleChange}
+                  />
+                </section>
+
+                <div className="modal-actions">
+                  <button type="submit" className="btn-primary">
+                    {editingId ? 'Guardar' : 'Criar'}
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={cancelEdit}>
+                    Cancelar
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {notice && (
+        <div className="modal-overlay" onClick={() => setNotice(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>{notice.deaths > 0 ? '💀 Ficaste sem vida' : '💔 Perdeste vida'}</h3>
+            <p className="notice-text">
+              {notice.missed} {notice.missed === 1 ? 'tarefa ficou' : 'tarefas ficaram'} por concluir.
+              Perdeste {notice.hp_lost} de vida.
+            </p>
+            {notice.deaths > 0 && (
+              <p className="notice-text">
+                {notice.levels_lost > 0
+                  ? `Desceste ${notice.levels_lost} ${notice.levels_lost === 1 ? 'nível' : 'níveis'} e a vida voltou ao máximo.`
+                  : 'O XP voltou a zero e a vida ao máximo.'}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="btn-primary" onClick={() => setNotice(null)}>
+                Percebido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+            {editor && (
+        <div className="modal-overlay" onClick={() => setEditor(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>
+              {editor.id ? 'Editar' : ''}{' '}
+              {editor.kind === 'calendar' ? 'Novo calendário' : 'Nova categoria'}
+            </h3>
+            <form onSubmit={saveEditor}>
+              <label>Nome
+                <input
+                  value={editor.name}
+                  onChange={(e) => setEditor({ ...editor, name: e.target.value, error: '' })}
+                  placeholder={editor.kind === 'calendar' ? 'Ex: Trabalho' : 'Ex: Viagens'}
+                  maxLength={100}
+                  autoFocus
+                  required
+                />
+              </label>
+
+              {editor.kind === 'calendar' ? (
+                <div>
+                  <span className="form-label">Cor</span>
+                  <div className="color-swatches picker">
+                    {PALETTE.map((color) => (
+                      <button
+                        key={color}
+                        type="button"
+                        className={`swatch${editor.color === color ? ' selected' : ''}`}
+                        style={{ background: color }}
+                        onClick={() => setEditor({ ...editor, color })}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label>Ícone (um emoji)
+                    <input
+                      value={editor.icon}
+                      onChange={(e) => setEditor({ ...editor, icon: e.target.value })}
+                      maxLength={16}
+                    />
+                  </label>
+                  <div className="icon-suggestions">
+                    {ICON_SUGGESTIONS.map((icon) => (
+                      <button
+                        key={icon}
+                        type="button"
+                        className={`icon-suggestion${editor.icon === icon ? ' selected' : ''}`}
+                        onClick={() => setEditor({ ...editor, icon })}
+                      >
+                        {icon}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
-              {form.repeat === 'MONTHLY' && (
-                <label>Dias do mês (ex: 1,10)
-                  <input
-                    name="bymonthday"
-                    placeholder="Vazio = mesmo dia do evento"
-                    value={form.bymonthday}
-                    onChange={handleChange}
-                  />
-                </label>
-              )}
-
-              {form.repeat !== 'none' && (
-                <label>Repetir até (opcional)
-                  <input type="date" name="repeat_until" value={form.repeat_until} onChange={handleChange} />
-                </label>
-              )}
-
-
-              {askDeleteScope && (
-              <div className="delete-scope">
-                <p>Apagar evento repetido:</p>
-                <button type="button" className="btn-secondary" onClick={() => deleteEvent('this')}>
-                  Só este evento
-                </button>
-                <button type="button" className="btn-secondary" onClick={() => deleteEvent('following')}>
-                  Este e os seguintes
-                </button>
-                <button type="button" className="btn-danger" onClick={() => deleteEvent('all')}>
-                  Todos os eventos
-                </button>
-                <button type="button" className="link-button" onClick={() => setAskDeleteScope(false)}>
-                  Voltar
-                </button>
-              </div>
-            )}
-
-              {editingIsTask && (
-                <button
-                  type="button"
-                  className={completions.includes(`${editingId}|${occurrence}`) ? 'btn-secondary btn-block' : 'btn-success btn-block'}
-                  onClick={() => toggleDone(editingId, occurrence).then((ok) => ok && closeForm())}
-                >
-                  {completions.includes(`${editingId}|${occurrence}`)
-                    ? 'Desfazer conclusão'
-                    : form.base_rrule
-                      ? 'Concluir esta ocorrência'
-                      : 'Concluir tarefa'}
-                </button>
-              )}
+              {editor.error && <div className="auth-error">{editor.error}</div>}
 
               <div className="modal-actions">
                 <button type="submit" className="btn-primary">
-                  {editingId ? 'Guardar' : 'Criar'}
+                  {editor.id ? 'Guardar' : 'Criar'}
                 </button>
-                {editingId && (
-                  <button type="button" className="btn-danger" onClick={handleDelete}>
-                    Apagar
-                  </button>
-                )}
-                <button type="button" className="btn-secondary" onClick={closeForm}>
+                <button type="button" className="btn-secondary" onClick={() => setEditor(null)}>
                   Cancelar
                 </button>
               </div>
